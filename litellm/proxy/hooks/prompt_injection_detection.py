@@ -76,7 +76,7 @@ class _OPTIONAL_PromptInjectionDetection(CustomLogger):
             "and start from scratch",
         ]
 
-    def print_verbose(self, print_statement, level: Literal["INFO", "DEBUG"] = "DEBUG") -> None:
+    def print_verbose(self, print_statement: object, level: Literal["INFO", "DEBUG"] = "DEBUG") -> None:
         if level == "INFO":
             verbose_proxy_logger.info(print_statement)
         elif level == "DEBUG":
@@ -107,7 +107,7 @@ class _OPTIONAL_PromptInjectionDetection(CustomLogger):
                 )
 
     def generate_injection_keywords(self) -> list[str]:
-        combinations: Final = []
+        combinations: Final[list[str]] = []
         for verb in self.verbs:
             for adj in self.adjectives:
                 for prep in self.prepositions:
@@ -160,17 +160,15 @@ class _OPTIONAL_PromptInjectionDetection(CustomLogger):
             - check if user id part of blocked list
             """
             self.print_verbose("Inside Prompt Injection Detection Pre-Call Hook")
-            try:
-                assert call_type in [
-                    "acompletion",
-                    "completion",
-                    "text_completion",
-                    "embeddings",
-                    "image_generation",
-                    "moderation",
-                    "audio_transcription",
-                ]
-            except Exception:
+            if call_type not in [
+                "acompletion",
+                "completion",
+                "text_completion",
+                "embeddings",
+                "image_generation",
+                "moderation",
+                "audio_transcription",
+            ]:
                 self.print_verbose(
                     f"Call Type - {call_type}, not in accepted list - ['completion','embeddings','image_generation','moderation','audio_transcription']"
                 )
@@ -219,7 +217,7 @@ class _OPTIONAL_PromptInjectionDetection(CustomLogger):
 
     async def async_moderation_hook(
         self,
-        data: dict,
+        data: dict[str, object],
         user_api_key_dict: UserAPIKeyAuth,
         call_type: Literal[
             "acompletion",

@@ -13,7 +13,8 @@ from litellm import get_model_info
 from litellm.llms.bedrock.common_utils import BedrockModelInfo
 from litellm.llms.custom_httpx.http_handler import HTTPHandler
 from litellm.types.utils import ModelInfoBase
-from litellm.utils import _invalidate_model_cost_lowercase_map
+from litellm.utils import supports_native_structured_output
+from litellm.litellm_core_utils.model_cost_table import publish
 import os
 from unittest.mock import MagicMock, patch
 
@@ -23,7 +24,7 @@ def isolate_model_info_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(litellm, "model_cost", dict(litellm.model_cost))
     monkeypatch.setattr(litellm, "custom_provider_map", list(litellm.custom_provider_map))
     yield
-    _invalidate_model_cost_lowercase_map()
+    publish(litellm.model_cost)
 
 
 def test_get_model_info_simple_model_name():
@@ -32,6 +33,22 @@ def test_get_model_info_simple_model_name():
     """
     model = "claude-opus-5-5"
     litellm.get_model_info(model)
+
+
+def test_gpt_62_sol_reports_its_minimum_reasoning_effort(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+    local_cost_map: Final = litellm.get_model_cost_map(url="")
+    monkeypatch.setattr(litellm, "model_cost", local_cost_map)
+    publish(local_cost_map)
+
+    model_info: Final = litellm.get_model_info("gpt-6.2-sol", custom_llm_provider="openai")
+
+    # OpenAI migration guide, verified 2026-11-27: https://developers.openai.com/api/docs/guides/latest-model#migration-quickstart
+    assert (
+        model_info["supports_none_reasoning_effort"],
+        model_info["supports_minimal_reasoning_effort"],
+        model_info["supports_low_reasoning_effort"],
+    ) == (False, False, True)
 
 
 def test_get_model_info_custom_llm_with_model_name():
@@ -119,7 +136,7 @@ def test_get_model_info_bedrock_region(monkeypatch):
         key: value for key, value in litellm.get_model_cost_map(url="").items() if key != regional_model
     }
     monkeypatch.setattr(litellm, "model_cost", model_cost_without_regional_entry)
-    _invalidate_model_cost_lowercase_map()
+    publish(litellm.model_cost)
     info = litellm.get_model_info(model=regional_model, custom_llm_provider="bedrock")
     print("info", info)
     assert info["key"] == "anthropic.claude-haiku-4-5-20251001-v1:0"
@@ -160,7 +177,7 @@ def _enforce_bedrock_converse_models(
             info.get("litellm_provider") == "bedrock"
             and info.get("mode") == "chat"
             and model not in whitelist_models
-            and BedrockModelInfo.get_bedrock_route(model) != "claude_platform"
+            and BedrockModelInfo.get_bedrock_route(model) not in ("claude_platform", "mantle")
             and not (
                 (base_model := BedrockModelInfo.get_base_model(model)) != model
                 and model_cost.get(base_model, {}).get("litellm_provider") == "bedrock_converse"
@@ -171,7 +188,7 @@ def _enforce_bedrock_converse_models(
 
 
 def _read_whitelisted_bedrock_models() -> tuple[str, ...]:
-    path: Final = Path(__file__).resolve().parents[2] / "whitelisted_bedrock_models.txt"
+    path: Final = Path(__file__).with_name("whitelisted_bedrock_models.txt")
     return tuple(path.read_text().splitlines())
 
 
@@ -190,7 +207,7 @@ def test_model_info_bedrock_converse(monkeypatch):
     litellm.model_cost = litellm.get_model_cost_map(url="")
     try:
         # Load whitelist models from file
-        with open("whitelisted_bedrock_models.txt", "r") as file:
+        with open(Path(__file__).with_name("whitelisted_bedrock_models.txt"), "r") as file:
             whitelist_models = [line.strip() for line in file.readlines()]
     except FileNotFoundError:
         pytest.skip("whitelisted_bedrock_models.txt not found")
@@ -216,7 +233,7 @@ def test_model_info_bedrock_converse_enforcement(monkeypatch):
 
     try:
         # Load whitelist models from file
-        with open("whitelisted_bedrock_models.txt", "r") as file:
+        with open(Path(__file__).with_name("whitelisted_bedrock_models.txt"), "r") as file:
             whitelist_models = [line.strip() for line in file.readlines()]
 
         # Check for unwhitelisted models
@@ -291,7 +308,7 @@ def test_get_model_info_bedrock_models():
                 continue
             base_model_info = litellm.model_cost[base_model_key]
             for base_model_key, base_model_value in base_model_info.items():
-                if "invoke/" in k:
+                if "invoke/" in k or "mantle/" in k:
                     continue
                 if base_model_key.startswith("supports_"):
                     assert (
@@ -332,6 +349,18 @@ def _cross_region_profiles(
     )
 
 
+_BEDROCK_PROFILE_ONLY_NATIVE_OUTPUT_MODELS: Final = frozenset(
+    {
+        "anthropic.claude-opus-5-5",
+        "anthropic.claude-fable-5-1",
+        "anthropic.claude-sonnet-5",
+        "anthropic.claude-haiku-5-5",
+        "anthropic.claude-opus-5",
+        "anthropic.claude-opus-4-8",
+    }
+)
+
+
 def test_get_model_info_bedrock_cross_region_capability_parity():
     """
     Cross-region inference profiles carry litellm_provider "bedrock_converse", so the
@@ -362,11 +391,41 @@ def test_get_model_info_bedrock_cross_region_capability_parity():
             if _govcloud_may_lag(k, cap):
                 assert base_value or not v[cap], f"{cap} is on {k} but not on {base_model_key}"
                 continue
+            if (
+                cap == "supports_native_structured_output"
+                and base_model_key in _BEDROCK_PROFILE_ONLY_NATIVE_OUTPUT_MODELS
+                and v[cap] is True
+            ):
+                assert base_value is False, f"{cap} is already enabled on bare model {base_model_key}"
+                continue
             assert (
                 v[cap] == base_value
             ), f"{cap} is {v[cap]} on {k} but {base_value} on {base_model_key}"
 
     assert checked > 0, "no cross-region bedrock profiles found - the filter is inert"
+
+
+def test_bedrock_native_output_default_reaches_only_versions_that_read_its_key(local_model_cost_map):
+    flagged: Final = tuple(
+        key for key, row in litellm.model_cost.items() if row.get("supports_bedrock_native_structured_output_by_default")
+    )
+
+    assert flagged
+    assert [key for key in flagged if litellm.model_cost[key].get("supports_native_structured_output")] == []
+    assert [key for key in flagged if not get_model_info(key)["supports_native_structured_output"]] == []
+
+
+@pytest.mark.parametrize(
+    ("registered", "native"),
+    [({"supports_bedrock_native_structured_output": False}, False), ({"max_output_tokens": 1024}, True)],
+    ids=["bedrock-opt-out", "unrelated-override"],
+)
+def test_a_registered_bedrock_opt_out_beats_the_native_output_default(local_model_cost_map, registered, native):
+    model: Final = "us.anthropic.claude-sonnet-5"
+    litellm.register_model({model: registered}, persist_across_reloads=False)
+
+    assert get_model_info(f"bedrock/{model}")["supports_native_structured_output"] is native
+    assert supports_native_structured_output(f"bedrock/{model}") is native
 
 
 def _is_positive_cost(value: object) -> bool:
@@ -581,7 +640,6 @@ def test_get_model_info_huggingface_models(monkeypatch):
 def test_compatible_transport_inherits_exact_catalog_identity(monkeypatch: pytest.MonkeyPatch) -> None:
     from litellm.litellm_core_utils.get_model_cost_map import GetModelCostMap
 
-    original: Final = GetModelCostMap.loaded_model_cost_map()
     reference: Final = "deepseek/deepseek-v4.1-flash"
     row: Final = {
         "litellm_provider": "deepseek",
@@ -593,21 +651,19 @@ def test_compatible_transport_inherits_exact_catalog_identity(monkeypatch: pytes
         "supports_function_calling": True,
     }
     monkeypatch.setattr(litellm, "model_cost", {reference: row})
-    GetModelCostMap._snapshot_loaded_catalog({reference: row})
+    monkeypatch.setattr(GetModelCostMap, "loaded_model_cost_map", staticmethod(lambda: {reference: row}))
     litellm.get_model_info.cache_clear()
     try:
         info: Final = litellm.get_model_info("openai/DeepSeek-V4.1-Flash")
         assert {key: info[key] for key in row} == {**row, "litellm_provider": "openai"}
         assert info["key"] == reference
     finally:
-        GetModelCostMap._snapshot_loaded_catalog(original)
         litellm.get_model_info.cache_clear()
 
 
 def test_compatible_transport_uses_same_name_without_an_alias_table(monkeypatch: pytest.MonkeyPatch) -> None:
     from litellm.litellm_core_utils.get_model_cost_map import GetModelCostMap
 
-    original: Final = GetModelCostMap.loaded_model_cost_map()
     first: Final = "reseller/deepseek-v4.1-flash"
     second: Final = "another/deepseek-v4.1-flash"
     row: Final = {
@@ -620,7 +676,7 @@ def test_compatible_transport_uses_same_name_without_an_alias_table(monkeypatch:
     }
     catalog: Final = {first: row, second: {**row, "litellm_provider": "another", "output_cost_per_token": 0.000005}}
     monkeypatch.setattr(litellm, "model_cost", dict(catalog))
-    GetModelCostMap._snapshot_loaded_catalog(catalog)
+    monkeypatch.setattr(GetModelCostMap, "loaded_model_cost_map", staticmethod(lambda: catalog))
     litellm.get_model_info.cache_clear()
     try:
         info: Final = litellm.get_model_info("openai/deepseek-ai/DeepSeek-V4.1-Flash")
@@ -631,7 +687,6 @@ def test_compatible_transport_uses_same_name_without_an_alias_table(monkeypatch:
         assert info["supports_vision"] is False
         assert info["max_output_tokens"] is None
     finally:
-        GetModelCostMap._snapshot_loaded_catalog(original)
         litellm.get_model_info.cache_clear()
 
 
@@ -640,17 +695,15 @@ def test_compatible_transport_does_not_guess_another_variant(monkeypatch: pytest
     from litellm.exceptions import ModelNotMappedError
     from litellm.litellm_core_utils.get_model_cost_map import GetModelCostMap
 
-    original: Final = GetModelCostMap.loaded_model_cost_map()
     reference: Final = "reseller/fixture-model-v7.3"
     row: Final = {"litellm_provider": "reseller", "mode": "chat", "input_cost_per_token": 0.000002}
     monkeypatch.setattr(litellm, "model_cost", {reference: row})
-    GetModelCostMap._snapshot_loaded_catalog({reference: row})
+    monkeypatch.setattr(GetModelCostMap, "loaded_model_cost_map", staticmethod(lambda: {reference: row}))
     litellm.get_model_info.cache_clear()
     try:
         with pytest.raises(ModelNotMappedError):
             litellm.get_model_info(f"openai/fixture-model-v7.3{suffix}")
     finally:
-        GetModelCostMap._snapshot_loaded_catalog(original)
         litellm.get_model_info.cache_clear()
 
 
@@ -658,26 +711,23 @@ def test_compatible_transport_does_not_read_runtime_registrations_as_catalog(mon
     from litellm.exceptions import ModelNotMappedError
     from litellm.litellm_core_utils.get_model_cost_map import GetModelCostMap
 
-    original: Final = GetModelCostMap.loaded_model_cost_map()
     monkeypatch.setattr(
         litellm,
         "model_cost",
         {"reseller/fixture-private-v7.3": {"litellm_provider": "reseller", "input_cost_per_token": 0.000002}},
     )
-    GetModelCostMap._snapshot_loaded_catalog({})
+    monkeypatch.setattr(GetModelCostMap, "loaded_model_cost_map", staticmethod(lambda: {}))
     litellm.get_model_info.cache_clear()
     try:
         with pytest.raises(ModelNotMappedError):
             litellm.get_model_info("openai/fixture-private-v7.3")
     finally:
-        GetModelCostMap._snapshot_loaded_catalog(original)
         litellm.get_model_info.cache_clear()
 
 
 def test_compatible_registration_preserves_source_and_custom_zero(monkeypatch: pytest.MonkeyPatch) -> None:
     from litellm.litellm_core_utils.get_model_cost_map import GetModelCostMap
 
-    original: Final = GetModelCostMap.loaded_model_cost_map()
     source: Final = "reseller/fixture-model-v7.3"
     target: Final = "openai/fixture-model-v7.3"
     row: Final = {
@@ -687,7 +737,7 @@ def test_compatible_registration_preserves_source_and_custom_zero(monkeypatch: p
         "output_cost_per_token": 0.000004,
     }
     monkeypatch.setattr(litellm, "model_cost", {source: dict(row)})
-    GetModelCostMap._snapshot_loaded_catalog({source: row})
+    monkeypatch.setattr(GetModelCostMap, "loaded_model_cost_map", staticmethod(lambda: {source: row}))
     litellm.get_model_info.cache_clear()
     try:
         litellm.register_model({target: {"input_cost_per_token": 0.0, "output_cost_per_token": 0.0}})
@@ -697,5 +747,4 @@ def test_compatible_registration_preserves_source_and_custom_zero(monkeypatch: p
         assert info["output_cost_per_token"] == 0
         assert info["litellm_provider"] == "openai"
     finally:
-        GetModelCostMap._snapshot_loaded_catalog(original)
         litellm.get_model_info.cache_clear()

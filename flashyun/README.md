@@ -1,8 +1,8 @@
-# FlashYun native gateway fork
+# SOLOMON native gateway fork
 
-Based on BerriAI/litellm **v1.106.6**, synced before creating branch
-`flashyun-native-gateway`. Upstream owns provider transport, protocol conversion,
-credentials, routing, persistence, retries and accounting. No FlashYun callback
+Based on BerriAI/litellm **v1.114.2**, merged into branch
+`solomon`. Upstream owns provider transport, protocol conversion,
+credentials, routing, persistence, retries and accounting. No SOLOMON callback
 or independent provider implementation is introduced
 
 Maintained differences:
@@ -13,9 +13,13 @@ Maintained differences:
 - Treat missing token observations consistently with native usage fallbacks and schema defaults, preserving queued spend rows, observed zero counts and calculated fees without broadening poison-row rejection
 - Compose shared extra-parameter drops with deployment and request additions without changing scalar precedence or persisted lists
 - Supplier-scoped HTTP/HTTPS proxy credentials and certificate policy, using native HTTPX transports and credential encryption; request context and native client-cache identity isolate concurrent routes. Native credential creation can inherit transport fields server-side for an additional supplier key.
-- Preserve native GenericResponseOutputItem text in the Chat Completions to Responses to Messages bridge.
-
-- Preserve custom OpenAI model-discovery base paths and HTTP status failures.
+- Select LiteLLM’s native Python Messages transport for both health and serving.
+  The upstream Rust-only route bypasses HTTPX proxy settings and repeats the
+  version segment on some Anthropic base URLs. The compiled Rust router still
+  owns deployment selection and Python request shaping merges the parameter drops.
+- Validate the package catalog prefetched at image build through the native Rust
+  loader, falling back to the extension's compiled copy if unavailable or rejected.
+- Keep numeric OpenAI discovery HTTP status failures.
 - For custom Anthropic discovery, retry the same URL once with the native Bearer
   helper after standard authentication returns 401/403. Official Anthropic keeps
   its standard behavior. Keep upstream pagination and URL normalization.
@@ -27,8 +31,12 @@ Maintained differences:
   inherit a different credential's conversation route. A missing explicit member
   ID cannot fall back to a same-name deployment.
 
-Upstream v1.106.6 already supplies `anthropic_messages` health checks; there is no
-custom health mode or protocol converter. FlashYun builds the complete Python
+Upstream v1.114.2 supplies `anthropic_messages` health checks, custom OpenAI
+discovery path handling and generic Responses output translation. The probes
+cover these behaviors without duplicating the upstream code. The frozen lock
+uses UV 0.14.0 and the upstream three-day release window. Expired package
+exceptions and the old OpenTelemetry override have been removed.
+SOLOMON builds the Python
 package from this checkout over the matching official runtime, retaining its
 frozen dependencies and compiled Rust extension. No string-replacement patch
 scripts run during build or startup

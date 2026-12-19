@@ -17,6 +17,26 @@ litellm.turn_off_message_logging = True
 
 
 class MessagesHealthTest(unittest.TestCase):
+    def test_native_generic_response_keeps_text(self):
+        from litellm.llms.anthropic.messages.responses_adapters.transformation import (
+            LiteLLMAnthropicToResponsesAPIAdapter,
+        )
+        from litellm.types.llms.openai import ResponsesAPIResponse
+        from litellm.types.responses.main import GenericResponseOutputItem
+
+        message = GenericResponseOutputItem(
+            id="msg",
+            type="message",
+            role="assistant",
+            status="completed",
+            content=[{"type": "output_text", "text": "original text", "annotations": []}],
+        )
+        response = ResponsesAPIResponse.model_construct(
+            id="resp", created_at=1, status="completed", model="fixture", output=[message], usage=None
+        )
+        result = LiteLLMAnthropicToResponsesAPIAdapter().translate_response(response)
+        self.assertEqual(result["content"], [{"type": "text", "text": "original text"}])
+
     def test_diagnostic_uses_the_same_upstream_route_as_messages(self):
         requests = []
 

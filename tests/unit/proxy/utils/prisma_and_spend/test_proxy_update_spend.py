@@ -41,7 +41,7 @@ class _AsyncCM:
 
 
 def test_spend_log_insert_uses_native_defaults_without_losing_rows_or_cost() -> None:
-    from litellm.repositories.table_repositories import SpendLogsRepository
+    from litellm.repositories.spend_logs_repository import SpendLogsRepository
 
     rows: Final = (
         {
@@ -61,21 +61,17 @@ def test_spend_log_insert_uses_native_defaults_without_losing_rows_or_cost() -> 
         },
         {"request_id": "missing", "spend": 0.5},
     )
-    create_many: Final = AsyncMock()
-    client: Final = SimpleNamespace(
-        db=SimpleNamespace(litellm_spendlogs=SimpleNamespace(create_many=create_many))
-    )
+    create_many: Final = AsyncMock(return_value=3)
+    client: Final = SimpleNamespace(db=SimpleNamespace(litellm_spendlogs=SimpleNamespace(create_many=create_many)))
     budget: Final = asyncio.run(
-        utils_mod._create_spend_logs_with_poison_isolation(
-            SpendLogsRepository(client), rows, 4
-        )
+        utils_mod._create_spend_logs_with_poison_isolation(SpendLogsRepository(client), rows, 4)
     )
     create_many.assert_awaited_once_with(
-        data=[
+        data=(
             {"request_id": "nullable", "spend": 0.125, "end_user": None},
             rows[1],
             rows[2],
-        ],
+        ),
         skip_duplicates=True,
     )
     assert budget == 4
@@ -96,7 +92,7 @@ def test_missing_required_prisma_value_is_not_a_disposable_poison_row() -> None:
         }
     )
     assert PrismaDBExceptionHandler.is_prisma_error(error)
-    assert not PrismaDBExceptionHandler.is_prisma_data_error(error)
+    assert not PrismaDBExceptionHandler.is_rejected_row_error(error)
     assert not PrismaDBExceptionHandler.is_database_infrastructure_error(error)
     assert not PrismaDBExceptionHandler.is_database_service_unavailable_error(error)
 

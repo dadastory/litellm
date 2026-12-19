@@ -51,10 +51,10 @@ async def discover_model(
 
     if user_api_key_dict.user_role != LitellmUserRoles.PROXY_ADMIN:
         raise HTTPException(status_code=403, detail="Proxy administrator required")
-    deployment: Final = llm_router.get_deployment(model_id) if llm_router is not None else None
+    deployment: Final = llm_router.registry().deployment(model_id) if llm_router is not None else None
     if deployment is None:
         raise HTTPException(status_code=404, detail="Discovery deployment not found")
-    if llm_router._is_deployment_blocked(deployment):
+    if llm_router.health().is_blocked(deployment):
         raise HTTPException(status_code=409, detail="Discovery deployment is paused")
     if not deployment.model_name.endswith("/*") or not deployment.litellm_params.model.endswith("/*"):
         raise HTTPException(status_code=422, detail="Wildcard deployment required")

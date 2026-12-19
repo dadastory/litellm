@@ -459,7 +459,7 @@ class OutboundProxyTest(unittest.TestCase):
             litellm.credential_list = previous
 
     def test_module_clients_do_not_capture_request_proxy(self):
-        from litellm._lazy_imports import _lazy_import_http_handlers
+        from litellm._lazy_imports import _LITELLM_FACTORIES
 
         previous = litellm.module_level_client, litellm.module_level_aclient
         policy = parse_outbound_proxy(self.settings())
@@ -467,7 +467,7 @@ class OutboundProxyTest(unittest.TestCase):
         try:
             with outbound_proxy_scope(policy):
                 for name in ("module_level_client", "module_level_aclient"):
-                    client = _lazy_import_http_handlers(name)
+                    client = _LITELLM_FACTORIES[name]()
                     clients.append(client)
                     self.assertIsNone(client.outbound_proxy)
                     self.assertIs(current_outbound_proxy.get(), policy)

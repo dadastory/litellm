@@ -3,9 +3,10 @@
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-import litellm
 from fastapi import HTTPException
 from starlette.requests import Request
+
+import litellm
 from litellm.proxy import proxy_server
 from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
 from litellm.proxy.health_endpoints._health_endpoints import test_model_connection
